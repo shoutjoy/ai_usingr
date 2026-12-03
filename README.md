@@ -1,5 +1,14 @@
 # R AI Clients · jjstat 통합 준비판
 
+## 파이프로 바로 실행하는 실습 (practice2)
+
+[practice2 실습 안내](practice2/README.md)는 함수 정의 없이 데이터를 AI에 바로 전달하는 예제입니다. 각 R 파일 상단의 패키지 로드와 source를 실행한 뒤, 원하는 코드 블록을 선택하여 Ctrl+Enter로 실행합니다. iris·mtcars 분석, APA 보고, 콘솔·Viewer 출력, AI Studio와 다른 AI 설정을 포함합니다.
+
+## iris·mtcars 실습 파일
+
+[실습 안내와 실행 순서](practice/README.md)에 AI Studio 설정, iris·mtcars 분석, 콘솔과 RStudio Viewer 출력, 생성 옵션, 질문창 및 Ollama·LM Studio·Lemonade 비교 실습을 넣었습니다. 먼저 `source("practice/00_setup.R", encoding = "UTF-8")`를 실행하고 안내에 따라 원하는 실습 함수를 선택합니다. 파일을 불러오는 것만으로 API 요청을 보내지는 않습니다.
+
+
 ## MD Pro Viewer에 실시간 기록
 
 기존 질문창을 전체 폭으로 열고 MD Pro Viewer는 기본으로 접어둡니다. 상단 **MDPro** 버튼으로 문서를 열고 닫을 수 있습니다. 접어도 같은 문서와 AI 설정을 유지하며 R 질문·답변은 계속 누적됩니다.
