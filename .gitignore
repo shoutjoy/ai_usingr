@@ -1,0 +1,16 @@
+# Exclude jjstat integration files
+/jjstat_integration/
+
+# Generated verification output and installed dependencies
+/verify/
+node_modules/
+
+# Local credentials and R session files
+.env
+.env.*
+!.env.example
+.Renviron
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
