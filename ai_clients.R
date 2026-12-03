@@ -1340,7 +1340,8 @@ lemonade_setting <- function(base_url=NULL,port=NULL,model=NULL,api_key=NULL,ope
 #' @param initial_response Optional Markdown restored without an AI request.
 #' @param engine Web application (default) or legacy Tcl/Tk text window.
 #' @param launch Open the web application window. FALSE returns a local URL for embedding.
-#' @param mdpro Mirror the web question window into a new MD Pro Viewer document.
+#' @param mdpro Mirror the web question window into an MD Pro Viewer document.
+#' @param reuse Reuse the current MD Pro window (default TRUE). FALSE opens a separate window.
 #' @param auto_run Start the first request automatically; defaults to TRUE when data or a prompt is supplied. Restored responses never auto-run.
 #' @param ... Request options such as base_url, stream and max_tokens.
 #' @return Invisibly, a web-window handle with url and close(), or a Tk toplevel.
@@ -1348,20 +1349,39 @@ lemonade_setting <- function(base_url=NULL,port=NULL,model=NULL,api_key=NULL,ope
 ai_window <- function(provider=c('ollama','lmstudio','aistudio','lemonade'),data=NULL,
                       prompt='\uc774 \ubd84\uc11d\uacb0\uacfc\ub97c \uc124\uba85\ud574\uc918',model=NULL,api_key=NULL,
                       initial_response=NULL,engine=c('web','tk'),launch=TRUE,
-                      auto_run=(!missing(prompt) || !is.null(data)),mdpro=FALSE,...) {
+                      auto_run=(!missing(prompt) || !is.null(data)),mdpro=FALSE,reuse=TRUE,...) {
   provider <- match.arg(provider);engine <- match.arg(engine)
   if(!is.logical(mdpro)||length(mdpro)!=1L||is.na(mdpro))stop('mdpro must be TRUE or FALSE.')
   if(isTRUE(mdpro)&&engine!='web')stop('MD Pro streaming requires engine="web".')
   if(!is.logical(auto_run) || length(auto_run)!=1L || is.na(auto_run))stop('auto_run must be TRUE or FALSE.')
   auto_run <- isTRUE(auto_run) && is.null(initial_response) && is.character(prompt) && length(prompt)==1L && !is.na(prompt) && nzchar(trimws(prompt))
   if(engine=='tk') return(.ai_tk_window(provider,data,prompt,model,api_key,initial_response,auto_run=auto_run,...))
-  result <- .ai_web_window(provider,data,prompt,model,api_key,initial_response,launch=FALSE,auto_run=auto_run,...)
+  if(!is.logical(reuse)||length(reuse)!=1L||is.na(reuse))stop('reuse must be TRUE or FALSE.')
+  st <- .ai_state(); previous <- if(isTRUE(mdpro)&&isTRUE(reuse)) st$mdpro_window else NULL
+  if(!is.null(previous) && (!.ai_web_alive(previous) || is.null(st$mdpro_bridge) ||
+      !isTRUE(tryCatch(st$mdpro_bridge$process$is_alive(),error=function(e)FALSE)))) previous <- NULL
+  result <- .ai_web_window(provider,data,prompt,model,api_key,initial_response,launch=FALSE,
+    auto_run=auto_run,.reuse=previous,...)
+  if(!is.null(previous)) {
+    result <- previous
+    contact <- file.info(file.path(result$path,'browser-contact'))$mtime
+    visible <- !is.na(contact) && as.numeric(difftime(Sys.time(),contact,units='secs'))<5
+    recent_launch <- !is.null(st$mdpro_launched) && as.numeric(difftime(Sys.time(),st$mdpro_launched,units='secs'))<5
+    if(isTRUE(launch) && !visible && !recent_launch) {
+      .ai_launch_web(result$url,wide=TRUE);st$mdpro_launched <- Sys.time()
+    }
+    return(invisible(result))
+  }
   if(isTRUE(mdpro)) {
     shell <- tryCatch(.ai_mdpro_connect(result,provider),error=function(e){result$close();stop(e)})
     result$question_url <- result$url
     result$url <- shell
   }
   if(isTRUE(launch)) .ai_launch_web(result$url,wide=isTRUE(mdpro))
+  if(isTRUE(mdpro)) {
+    st$mdpro_window <- result
+    st$mdpro_launched <- if(isTRUE(launch)) Sys.time() else NULL
+  }
   invisible(result)
 }
 
@@ -1655,12 +1675,32 @@ ai_history <- function(limit=100L) {
   writeLines('ready',file.path(box,'worker-ready'))
   repeat {
     if(file.exists(file.path(box,'quit')))break
+    updatefile <- file.path(box,'context.rds')
+    if(file.exists(updatefile)) {
+      update <- readRDS(updatefile)
+      boot$data <- update$data;boot$config <- update$config
+      boot$options <- update$options;boot$provider <- update$provider;boot$context_id <- update$state$context_id
+      .ai_save_config(boot$provider,boot$config$base_url,boot$config$model,boot$config$api_key,FALSE)
+      session_state <- .ai_state();session_state$last <- NULL
+      record <- update$state
+      if(nzchar(record$markdown)) {
+        query <- .ai_prompt(boot$data,record$question,100L,30000L)
+        session_state$last <- list(provider=boot$provider,model=boot$config$model,base_url=boot$config$base_url,
+          question=record$question,text=record$markdown,finish_reason='restored',
+          history=list(list(role='user',content=query$user),list(role='assistant',content=record$markdown)),options=boot$options)
+        sequence <- sequence+1L;record$sequence <- sequence
+        .ai_json_write(record,file.path(box,paste0('mirror-',record$id,'.json')))
+      }
+      publish(TRUE)
+      if(!is.null(update$job)) .ai_json_write(update$job,jobfile)
+      unlink(updatefile)
+    }
     job <- .ai_json_read(jobfile)
     if(is.null(job)){Sys.sleep(0.025);next}
     file.create(lock)
     previous_id <- record$id
     sequence <- sequence+1L
-    record <- list(id=job$id,job_id=job$id,window_id=boot$window_id,question=job$question,markdown='',html='',provider=boot$provider,
+    record <- list(id=job$id,job_id=job$id,context_id=boot$context_id,window_id=boot$window_id,question=job$question,markdown='',html='',provider=boot$provider,
       model=job$model,sequence=sequence,console_url=boot$console_url,created=format(Sys.time(),'%Y-%m-%dT%H:%M:%OS6%z'),updated='',status='\uc11c\ubc84 \uc751\ub2f5 \ub300\uae30 \uc911...',running=TRUE,finish_reason=NULL)
     if(identical(job$kind,'continue')) {
       record$markdown <- ai_last_response()
@@ -1718,7 +1758,7 @@ ai_history <- function(limit=100L) {
   json <- function(con,value,status='200 OK')reply(con,status,jsonlite::toJSON(value,auto_unbox=TRUE,null='null'))
   snapshot <- function() {
     last_state <<- .ai_json_read(file.path(boot$box,'state.json'),last_state)
-    if(file.exists(file.path(boot$box,'job.json'))||file.exists(file.path(boot$box,'working')))last_state$running <<- TRUE
+    if(file.exists(file.path(boot$box,'job.json'))||file.exists(file.path(boot$box,'working'))||file.exists(file.path(boot$box,'context.rds')))last_state$running <<- TRUE
     last_state
   }
   repeat {
@@ -1785,7 +1825,7 @@ ai_history <- function(limit=100L) {
   }
 }
 .ai_web_window <- function(provider,data=NULL,prompt='\uc774 \ubd84\uc11d\uacb0\uacfc\ub97c \uc124\uba85\ud574\uc918',model=NULL,api_key=NULL,
-                           initial_response=NULL,launch=TRUE,history_dir=.ai_history_dir(),auto_run=FALSE,...) {
+                           initial_response=NULL,launch=TRUE,history_dir=.ai_history_dir(),auto_run=FALSE,.reuse=NULL,...) {
   .ai_require();provider<-.ai_provider(provider);opts<-list(...)
   if(!requireNamespace('commonmark',quietly=TRUE))stop('Install commonmark to render Markdown.')
   if(!is.null(initial_response)&&(!is.character(initial_response)||length(initial_response)!=1L||is.na(initial_response)))stop('initial_response must be a single string.')
@@ -1798,9 +1838,14 @@ ai_history <- function(limit=100L) {
   cfg$base_url<-.ai_base(cfg$base_url)
   opts[intersect(names(opts),c('data','prompt','model','api_key','base_url','provider','viewer','window','echo','progress','on_chunk','on_status'))]<-NULL
   opts<-utils::modifyList(list(stream=TRUE,max_tokens=4096L,auto_continue=TRUE,max_continuations=3L),opts)
-  box<-tempfile('jjstat_ai_web_');dir.create(box)
+  if(!is.null(.reuse)) {
+    box <- .reuse$path;history_dir <- .reuse$history_dir
+    current <- .ai_json_read(file.path(box,'state.json'))
+    if(isTRUE(current$running)||any(file.exists(file.path(box,c('working','job.json','context.rds')))))
+      stop('The existing AI window is generating a response. Finish or stop it before calling *_md() again.',call.=FALSE)
+  } else {box<-tempfile('jjstat_ai_web_');dir.create(box)}
   runtime<-.ai_runtime_info();runtime$box<-box;runtime$ui<-.ai_ui_dir();runtime$history<-history_dir;runtime$console_url<-.ai_console_bridge()
-  runtime$window_id<-.ai_record_id()
+  runtime$window_id<-if(is.null(.reuse)) .ai_record_id() else current$window_id
   runtime$token<-paste0(basename(tempfile()),basename(tempfile()))
   state<-list(id=NULL,job_id=NULL,window_id=runtime$window_id,question=prompt,markdown=if(is.null(initial_response))'' else initial_response,
     html=if(is.null(initial_response))'' else .ai_markdown_html(initial_response),provider=provider,model=cfg$model,
@@ -1811,12 +1856,27 @@ ai_history <- function(limit=100L) {
     state$status <- '\uc644\ub8cc';state$finish_reason <- 'restored'
     .ai_history_write(state,history_dir)
   }
+  job <- NULL
   if(isTRUE(auto_run) && is.null(initial_response) && nzchar(trimws(prompt))) {
     state$id <- state$job_id <- .ai_record_id()
     state$status <- '\uc11c\ubc84 \uc751\ub2f5 \ub300\uae30 \uc911...'
     state$running <- TRUE
-    .ai_json_write(list(id=state$id,question=prompt,model=cfg$model,kind='ask'),file.path(box,'job.json'))
+    job <- list(id=state$id,question=prompt,model=cfg$model,kind='ask')
   }
+  if(!is.null(.reuse)) {
+    state$context_id <- .ai_record_id()
+    pending <- tempfile('context_',tmpdir=box)
+    saveRDS(list(provider=provider,data=data,config=cfg,options=opts,state=state,job=job),pending)
+    try(Sys.chmod(pending,'0600'),silent=TRUE)
+    if(!file.rename(pending,file.path(box,'context.rds')))stop('Cannot update the existing AI window.')
+    deadline <- proc.time()[['elapsed']]+5
+    while(file.exists(file.path(box,'context.rds'))) {
+      if(!.ai_web_alive(.reuse)||proc.time()[['elapsed']]>deadline)stop('The existing AI window did not accept the new question.')
+      Sys.sleep(0.025)
+    }
+    return(invisible(.reuse))
+  }
+  if(!is.null(job)) .ai_json_write(job,file.path(box,'job.json'))
   .ai_json_write(state,file.path(box,'state.json'))
   helper<-file.path(box,'helper.R')
   writeLines(c("if(.Platform$OS.type=='windows')try(Sys.setlocale('LC_CTYPE','Korean_Korea.utf8'),silent=TRUE)",
@@ -1844,7 +1904,12 @@ ai_history <- function(limit=100L) {
   url<-ready$url
   if(isTRUE(launch)) .ai_launch_web(url)
   shutdown<-function(){writeLines('quit',file.path(box,'quit'));invisible(NULL)}
-  invisible(structure(list(url=url,close=shutdown,path=box,history_dir=history_dir),class='jjstat_ai_window'))
+  invisible(structure(list(url=url,close=shutdown,path=box,history_dir=history_dir,processes=workers),class='jjstat_ai_window'))
+}
+.ai_web_alive <- function(handle) {
+  !is.null(handle) && dir.exists(handle$path) && !file.exists(file.path(handle$path,'quit')) &&
+    length(handle$processes)==2L && all(vapply(handle$processes,function(p)
+      isTRUE(tryCatch(p$is_alive(),error=function(e)FALSE)),logical(1)))
 }
 .ai_launch_web <- function(url,wide=FALSE) {
     edge<-c(Sys.which('msedge.exe'),file.path(Sys.getenv('ProgramFiles(x86)'),'Microsoft','Edge','Application','msedge.exe'),file.path(Sys.getenv('ProgramFiles'),'Microsoft','Edge','Application','msedge.exe'))
@@ -1940,6 +2005,7 @@ ai_history <- function(limit=100L) {
       }
       last_contact <- proc.time()[['elapsed']]
       if (route == 'api/state') {
+        file.create(file.path(session$path,'browser-contact'))
         previous <- if (exists(token, envir = last_states, inherits = FALSE)) get(token, envir = last_states) else list()
         state <- .ai_json_read(file.path(session$path, 'state.json'), previous)
         if (!is.list(state)) state <- previous
